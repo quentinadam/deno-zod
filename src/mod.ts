@@ -286,14 +286,19 @@ export class OptionalSchema<T, S extends Schema<T> = Schema<T>> extends WrappedS
   }
 }
 
-type Infer<S> = S extends Schema<infer T> ? T : never;
+/** The type a schema parses a value into, as in `type User = z.Infer<typeof UserSchema>`. */
+export type Infer<S extends Schema<unknown>> = S extends Schema<infer T> ? T : never;
 
 /** Members that accept an absent value become optional keys, and a parsed object leaves them out rather than
  * holding an undefined. */
-type InferShape<S extends Record<string, Schema<unknown>>> = S extends unknown ?
+type InferShape<S extends Record<string, Schema<unknown>>> = S extends unknown ? Flatten<
     & { [K in keyof S as S[K] extends OptionalSchema<unknown> ? never : K]: Infer<S[K]> }
     & { [K in keyof S as S[K] extends OptionalSchema<unknown> ? K : never]?: Exclude<Infer<S[K]>, undefined> }
+  >
   : never;
+
+/** One object type rather than an intersection, so that an inferred type reads, and compares, as it would be written. */
+type Flatten<T> = { [K in keyof T]: T[K] };
 
 export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Schema<InferShape<S>> {
   readonly #shape: S;
@@ -587,7 +592,7 @@ function createPartialRecordSchema<K extends string, T>(
   >;
 }
 
-function createStrictObjectSchema<S extends Record<string, Schema<unknown>>>(shape: S): Schema<InferShape<S>> {
+function createStrictObjectSchema<S extends Record<string, Schema<unknown>>>(shape: S): ObjectSchema<S> {
   return new ObjectSchema<S>(shape, true);
 }
 

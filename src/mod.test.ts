@@ -18,6 +18,12 @@ function assertThrows(fn: () => void, messageIncludes?: string): unknown {
   return thrown.error;
 }
 
+/** Whether two types are the same, rather than merely assignable to one another. */
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+
+/** Fails type checking unless its type argument is `true`; it does nothing when run. */
+function assertType<_ extends true>() {}
+
 // Test inspectValue function
 Deno.test('inspectValue returns correct type strings', () => {
   assert(z.inspectValue(undefined) === 'undefined');
@@ -1387,4 +1393,35 @@ Deno.test('transform reports the failure of the schema it wraps once', () => {
   assert(result.success === false);
   assert(result.errors.length === 1);
   assert(result.message === 'Expected string, got number 1 at a');
+});
+
+// Test the types schemas parse values into
+Deno.test('object schemas infer one object type', () => {
+  const schema = z.object({ name: z.string(), age: z.number().optional(), email: z.string().nullish() });
+  assertType<Equal<ReturnType<typeof schema.parse>, { name: string; age?: number; email?: string | null }>>();
+
+  const strictSchema = z.strictObject({ name: z.string() });
+  assertType<Equal<typeof strictSchema, z.ObjectSchema<{ name: z.Schema<string> }>>>();
+  assert(strictSchema.shape.name.parse('John') === 'John');
+
+  const unionSchema = z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('circle'), radius: z.number() }),
+    z.object({ kind: z.literal('square'), size: z.number() }),
+  ]);
+  assertType<
+    Equal<ReturnType<typeof unionSchema.parse>, { kind: 'circle'; radius: number } | { kind: 'square'; size: number }>
+  >();
+});
+
+Deno.test('Infer names the type a schema parses a value into', () => {
+  const UserSchema = z.object({ name: z.string(), tags: z.array(z.string()).optional() });
+  assertType<Equal<z.Infer<typeof UserSchema>, { name: string; tags?: string[] }>>();
+  assertType<Equal<z.Infer<typeof UserSchema>, ReturnType<typeof UserSchema.parse>>>();
+
+  const DateSchema = z.string().transform((value) => new Date(value));
+  assertType<Equal<z.Infer<typeof DateSchema>, Date>>();
+  assertType<Equal<z.Infer<ReturnType<typeof z.nullish<number>>>, number | null | undefined>>();
+
+  const user: z.Infer<typeof UserSchema> = UserSchema.parse({ name: 'John' });
+  assert(user.name === 'John');
 });
