@@ -327,8 +327,10 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Sch
   }
 
   /**
-   * `inputKeys` gives the key of the parsed value each renamed member is read from. Two members cannot be read from the
-   * same key, because an error reported at that key could not say which of the two members it is about.
+   * `inputKeys` maps a member's name to the key of the parsed value it is read from, for members read from a key other
+   * than their own name. The constructor throws if two members would be read from the same key, as in
+   * `{ createdAt, providerCreatedAt }` renamed with `{ providerCreatedAt: 'createdAt' }`. That is almost always a
+   * mistake: the member `createdAt` should have been omitted first.
    */
   constructor(shape: S, strict = false, inputKeys: InputKeys<S> = {}) {
     const members = Object.entries<Schema<unknown>>(shape).map(([key, valueSchema]) => {

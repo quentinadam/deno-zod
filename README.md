@@ -63,13 +63,19 @@ A strict object recognizes the keys it reads, so a renamed member's own name is 
 `extend` keep the keys members are read from, and a member that `extend` replaces is read from the key of the one it
 replaces. Renaming a member again replaces its key.
 
-Two members cannot be read from the same key: `rename` or `extend` throws when it would build such a schema. To read a
-member from the key another member is read from, leave that other member out first. Two members can still swap their
-keys.
+`rename` and `extend` throw if two members would be read from the same key. That is almost always a mistake, such as
+renaming a member to the key of one that should have been omitted first:
 
 ```ts
-schema.omit(['createdAt']).rename({ providerCreatedAt: 'createdAt' });
+const RecordSchema = z.object({ createdAt: z.date(), providerCreatedAt: z.string() });
+
+RecordSchema.rename({ providerCreatedAt: 'createdAt' });
+// Error: The members createdAt and providerCreatedAt are both read from the key createdAt.
+
+RecordSchema.omit(['createdAt']).rename({ providerCreatedAt: 'createdAt' }); // { providerCreatedAt: string }
 ```
+
+Two members can still swap their keys.
 
 A discriminated union reads the discriminator from the key its variants read it from, and reports an invalid one there.
 Its variants must all read it from the same key.
