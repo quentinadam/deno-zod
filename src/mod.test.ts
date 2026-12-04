@@ -1629,3 +1629,174 @@ Deno.test('strict object reports a key named like an Object.prototype property',
   const schema = z.strictObject({ name: z.string() });
   assertThrows(() => schema.parse({ name: 'John', constructor: 1 }), 'Unrecognized keys: constructor');
 });
+
+// Test deriving discriminated unions
+const AdjustmentBaseSchema = z.object({
+  provider: z.literal(['a', 'b'] as const),
+  id: z.string(),
+  amount: z.number(),
+  providerCreatedAt: z.string(),
+  createdAt: z.string(),
+});
+
+const AdjustmentSchema = z.discriminatedUnion('type', [
+  AdjustmentBaseSchema.extend({ type: z.literal(['fee', 'interest'] as const) }),
+  AdjustmentBaseSchema.extend({ type: z.literal('deposit-fee'), providerDepositId: z.string() }),
+  AdjustmentBaseSchema.extend({ type: z.literal('withdrawal-fee'), providerWithdrawalId: z.string() }),
+]);
+
+Deno.test('discriminated union of variants sharing a base infers the exact union', () => {
+  assertType<
+    Equal<
+      z.Infer<typeof AdjustmentSchema>,
+      | {
+        provider: 'a' | 'b';
+        id: string;
+        amount: number;
+        providerCreatedAt: string;
+        createdAt: string;
+        type: 'fee' | 'interest';
+      }
+      | {
+        provider: 'a' | 'b';
+        id: string;
+        amount: number;
+        providerCreatedAt: string;
+        createdAt: string;
+        type: 'deposit-fee';
+        providerDepositId: string;
+      }
+      | {
+        provider: 'a' | 'b';
+        id: string;
+        amount: number;
+        providerCreatedAt: string;
+        createdAt: string;
+        type: 'withdrawal-fee';
+        providerWithdrawalId: string;
+      }
+    >
+  >();
+
+  const base = { provider: 'a', id: '1', amount: 2, providerCreatedAt: 'p', createdAt: 'c' };
+  const interest = AdjustmentSchema.parse({ ...base, type: 'interest' });
+  assert(interest.type === 'interest');
+  const depositFee = AdjustmentSchema.parse({ ...base, type: 'deposit-fee', providerDepositId: 'd' });
+  assert(depositFee.type === 'deposit-fee' && depositFee.providerDepositId === 'd');
+  assertThrows(
+    () => AdjustmentSchema.parse({ ...base, type: 'deposit-fee' }),
+    'Expected string, got nothing at providerDepositId',
+  );
+});
+
+Deno.test('discriminated union reports a missing or unknown discriminator at its key', () => {
+  const missing = AdjustmentSchema.safeParse({ id: '1' });
+  assert(missing.success === false);
+  assert(
+    missing.message ===
+      'Expected literal "fee" | literal "interest" | literal "deposit-fee" | literal "withdrawal-fee", got nothing at type',
+  );
+  assert(ensure(missing.errors[0]).path.join('/') === 'type');
+
+  const unknown = AdjustmentSchema.safeParse({ type: 'refund' });
+  assert(unknown.success === false);
+  assert(unknown.message === 'Invalid discriminator value string "refund" at type');
+
+  const renamed = AdjustmentSchema.rename({ type: 'kind' }).safeParse({ type: 'fee' });
+  assert(renamed.success === false);
+  assert(ensure(renamed.errors[0]).path.join('/') === 'kind');
+});
+
+Deno.test('omit and rename apply to every variant of a discriminated union', () => {
+  const ServedAdjustmentSchema = AdjustmentSchema.omit(['provider', 'createdAt']).rename({
+    providerCreatedAt: 'createdAt',
+    providerDepositId: 'depositId',
+  });
+  assertType<
+    Equal<
+      z.Infer<typeof ServedAdjustmentSchema>,
+      | { id: string; amount: number; providerCreatedAt: string; type: 'fee' | 'interest' }
+      | { id: string; amount: number; providerCreatedAt: string; type: 'deposit-fee'; providerDepositId: string }
+      | { id: string; amount: number; providerCreatedAt: string; type: 'withdrawal-fee'; providerWithdrawalId: string }
+    >
+  >();
+
+  const parsed = ServedAdjustmentSchema.parse({
+    type: 'deposit-fee',
+    id: '1',
+    amount: 2,
+    createdAt: 'p',
+    depositId: 'd',
+  });
+  assert(parsed.type === 'deposit-fee' && parsed.providerDepositId === 'd' && parsed.providerCreatedAt === 'p');
+  assert(!('createdAt' in parsed) && !('provider' in parsed));
+  const fee = ServedAdjustmentSchema.parse({ type: 'fee', id: '1', amount: 2, createdAt: 'p' });
+  assert(fee.type === 'fee' && fee.providerCreatedAt === 'p');
+});
+
+Deno.test('pick keeps the discriminator in every variant of a discriminated union', () => {
+  const schema = AdjustmentSchema.pick(['id', 'providerDepositId']);
+  assertType<
+    Equal<
+      z.Infer<typeof schema>,
+      | { type: 'fee' | 'interest'; id: string }
+      | { type: 'deposit-fee'; id: string; providerDepositId: string }
+      | { type: 'withdrawal-fee'; id: string }
+    >
+  >();
+  const parsed = schema.parse({ type: 'deposit-fee', id: '1', providerDepositId: 'd', amount: 2 });
+  assert(Object.keys(parsed).join() === 'id,type,providerDepositId');
+  assert(Object.keys(schema.parse({ type: 'withdrawal-fee', id: '1' })).join() === 'id,type');
+});
+
+Deno.test('extend adds members to every variant of a discriminated union, but not the discriminator', () => {
+  const schema = AdjustmentSchema.pick([]).extend({ note: z.string().optional() });
+  assertType<
+    Equal<
+      z.Infer<typeof schema>,
+      | { type: 'fee' | 'interest'; note?: string }
+      | { type: 'deposit-fee'; note?: string }
+      | { type: 'withdrawal-fee'; note?: string }
+    >
+  >();
+  assert(schema.parse({ type: 'fee', note: 'n' }).note === 'n');
+  assertThrows(() => {
+    // @ts-expect-error: the discriminator cannot be replaced.
+    AdjustmentSchema.extend({ type: z.string() });
+  }, 'The discriminator type cannot be replaced by extend.');
+  // @ts-expect-error: the discriminator cannot be omitted.
+  AdjustmentSchema.omit(['type']);
+  // @ts-expect-error: no variant has a member `nope`.
+  AdjustmentSchema.rename({ nope: 'x' });
+});
+
+Deno.test('a discriminated union keeps its variants strict', () => {
+  const schema = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('a'), value: z.number(), createdAt: z.string() }),
+    z.strictObject({ kind: z.literal('b'), createdAt: z.string() }),
+  ]).omit(['createdAt']);
+  assert(schema.parse({ kind: 'a', value: 1 }).kind === 'a');
+  assertThrows(() => schema.parse({ kind: 'b', createdAt: 'x' }), 'Unrecognized keys: createdAt');
+});
+
+Deno.test('a discriminated union is a schema of its type written as a base and a union of variants', () => {
+  type Adjustment =
+    & { provider: 'a' | 'b'; id: string; amount: number; providerCreatedAt: string; createdAt: string }
+    & (
+      | { type: 'fee' | 'interest' }
+      | { type: 'deposit-fee'; providerDepositId: string }
+      | { type: 'withdrawal-fee'; providerWithdrawalId: string }
+    );
+  const schema: z.Schema<Adjustment> = AdjustmentSchema;
+  assert(
+    schema.parse({ provider: 'b', id: '1', amount: 2, providerCreatedAt: 'p', createdAt: 'c', type: 'fee' }).id === '1',
+  );
+});
+
+Deno.test('discriminated union matches a variant whose discriminator may be absent', () => {
+  const schema = z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('a').optional(), value: z.number() }),
+    z.object({ kind: z.literal('b') }),
+  ]);
+  assert(schema.parse({ value: 1 }).kind === undefined);
+});
