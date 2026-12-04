@@ -43,6 +43,43 @@ TransferSchema.pick(['id']); // { id: string }
 TransferSchema.extend({ fee: z.number() }); // { id: string; amount: number; createdAt: Date; fee: number }
 ```
 
+`rename` reads members from other keys of the value, for a value whose keys are not the names the parsed object should
+have. The parsed object keeps the members' names, and errors are reported at the keys read.
+
+```ts
+const BeneficiarySchema = z.object({ providerAccountHolderId: z.string(), providerCreatedAt: z.string() }).rename({
+  providerAccountHolderId: 'holderId',
+  providerCreatedAt: 'createdAt',
+});
+
+BeneficiarySchema.parse({ holderId: '1', createdAt: '2026-01-01' });
+// { providerAccountHolderId: '1', providerCreatedAt: '2026-01-01' }
+
+BeneficiarySchema.parse({ holderId: 1, createdAt: '2026-01-01' });
+// ParseError: Expected string, got number 1 at holderId
+```
+
+A strict object recognizes the keys it reads, so a renamed member's own name is an unrecognized key. `omit`, `pick` and
+`extend` keep the keys members are read from, and a member that `extend` replaces is read from the key of the one it
+replaces. Renaming a member again replaces its key.
+
+`rename` and `extend` throw if two members would be read from the same key. That is almost always a mistake, such as
+renaming a member to the key of one that should have been omitted first:
+
+```ts
+const RecordSchema = z.object({ createdAt: z.date(), providerCreatedAt: z.string() });
+
+RecordSchema.rename({ providerCreatedAt: 'createdAt' });
+// Error: The members createdAt and providerCreatedAt are both read from the key createdAt.
+
+RecordSchema.omit(['createdAt']).rename({ providerCreatedAt: 'createdAt' }); // { providerCreatedAt: string }
+```
+
+Two members can still swap their keys.
+
+A discriminated union reads the discriminator from the key its variants read it from, and reports an invalid one there.
+Its variants must all read it from the same key.
+
 `optional`, `transform`, `refine`, and `describe` retain the schema they wrap in `inner`. Following `inner` identifies
 the input schema even when the outer schema produces a different type:
 

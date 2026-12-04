@@ -21,6 +21,9 @@ const enumerableValues: unique symbol = Symbol('enumerableValues');
 /** Marks the schemas that stand for a member a value may leave out, so that an object can type such a member optional. */
 const optional: unique symbol = Symbol('optional');
 
+/** Reads which key of the parsed value an object's member is read from, which differs from its name once renamed. */
+const inputKeyOf: unique symbol = Symbol('inputKeyOf');
+
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const MAX_INSPECTED_STRING_LENGTH = 32;
 const MAX_INSPECTED_KEYS = 3;
@@ -311,41 +314,60 @@ type ExtendShape<S extends Record<string, Schema<unknown>>, E extends Record<str
   [P in keyof S | keyof E]: P extends keyof E ? E[P] : P extends keyof S ? S[P] : never;
 };
 
+/** The input key each renamed member is read from, by the member's name. */
+type InputKeys<S extends Record<string, Schema<unknown>>> = { readonly [K in keyof S]?: string };
+
 export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Schema<InferShape<S>> {
   readonly #shape: S;
   readonly #strict: boolean;
+  readonly #inputKeys: InputKeys<S>;
 
   get shape(): S {
     return this.#shape;
   }
 
-  constructor(shape: S, strict = false) {
+  /**
+   * `inputKeys` maps a member's name to the key of the parsed value it is read from, for members read from a key other
+   * than their own name. The constructor throws if two members would be read from the same key, as in
+   * `{ createdAt, providerCreatedAt }` renamed with `{ providerCreatedAt: 'createdAt' }`. That is almost always a
+   * mistake: the member `createdAt` should have been omitted first.
+   */
+  constructor(shape: S, strict = false, inputKeys: InputKeys<S> = {}) {
     const members = Object.entries<Schema<unknown>>(shape).map(([key, valueSchema]) => {
-      return { key, valueSchema, optional: valueSchema instanceof OptionalSchema };
+      const inputKey = inputKeys[key] ?? key;
+      return { key, inputKey, valueSchema, optional: valueSchema instanceof OptionalSchema };
     });
+    const membersByInputKey = new Map<string, string>();
+    for (const { key, inputKey } of members) {
+      const otherKey = membersByInputKey.get(inputKey);
+      if (otherKey !== undefined) {
+        throw new Error(`The members ${otherKey} and ${key} are both read from the key ${inputKey}.`);
+      }
+      membersByInputKey.set(inputKey, key);
+    }
     super((value, context): Result<InferShape<S>> => {
       if (!isPlainObject(value)) {
         return { success: false, mismatch: true };
       }
       const parsedObject: Record<string, unknown> = {};
       // Which members failed, so that collecting their errors does not parse the ones that succeeded a second time.
-      const failures = new Array<{ key: string; valueSchema: Schema<unknown>; missing: boolean }>();
+      const failures = new Array<{ inputKey: string; valueSchema: Schema<unknown>; missing: boolean }>();
       for (const member of members) {
-        const { key, valueSchema } = member;
-        const result = valueSchema[internalParse](value[key]);
+        const { key, inputKey, valueSchema } = member;
+        const result = valueSchema[internalParse](value[inputKey]);
         if (!result.success) {
-          failures.push({ key, valueSchema, missing: result.mismatch === true && !(key in value) });
+          failures.push({ inputKey, valueSchema, missing: result.mismatch === true && !(inputKey in value) });
         } else if (result.data !== undefined || !member.optional) {
           parsedObject[key] = result.data;
         }
       }
-      const unrecognizedKeys = strict ? Object.keys(value).filter((key) => !(key in shape)) : [];
+      const unrecognizedKeys = strict ? Object.keys(value).filter((key) => !membersByInputKey.has(key)) : [];
       if (failures.length === 0 && unrecognizedKeys.length === 0) {
         return { success: true, data: parsedObject as InferShape<S> };
       }
       if (context !== undefined) {
-        for (const { key, valueSchema, missing } of failures) {
-          reportMember(context, { key, schema: valueSchema, value: value[key], missing });
+        for (const { inputKey, valueSchema, missing } of failures) {
+          reportMember(context, { key: inputKey, schema: valueSchema, value: value[inputKey], missing });
         }
         if (unrecognizedKeys.length > 0) {
           reportError(context, `Unrecognized keys: ${unrecognizedKeys.join(', ')}`);
@@ -355,28 +377,54 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Sch
     }, 'object');
     this.#shape = shape;
     this.#strict = strict;
+    this.#inputKeys = inputKeys;
+  }
+
+  /** The key of the parsed value the member is read from, which is its own name unless it was renamed. */
+  [inputKeyOf](key: keyof S & string): string {
+    return this.#inputKeys[key] ?? key;
   }
 
   /** The same object without the members named, strict if this one is. */
   omit<K extends keyof S>(keys: readonly K[]): ObjectSchema<OmitShape<S, K>> {
     const omittedKeys = new Set<PropertyKey>(keys);
-    const entries = Object.entries(this.#shape).filter(([key]) => !omittedKeys.has(key));
-    return new ObjectSchema(Object.fromEntries(entries) as OmitShape<S, K>, this.#strict);
+    const shape = Object.fromEntries(Object.entries(this.#shape).filter(([key]) => !omittedKeys.has(key)));
+    return this.#derive(shape as OmitShape<S, K>);
   }
 
   /** The same object with only the members named, strict if this one is. */
   pick<K extends keyof S>(keys: readonly K[]): ObjectSchema<PickShape<S, K>> {
     const pickedKeys = new Set<PropertyKey>(keys);
-    const entries = Object.entries(this.#shape).filter(([key]) => pickedKeys.has(key));
-    return new ObjectSchema(Object.fromEntries(entries) as PickShape<S, K>, this.#strict);
+    const shape = Object.fromEntries(Object.entries(this.#shape).filter(([key]) => pickedKeys.has(key)));
+    return this.#derive(shape as PickShape<S, K>);
   }
 
   /**
    * The same object with the members of `shape` added, strict if this one is. A member named like one of this object's
-   * replaces it in its place, as in `z.object({ ...schema.shape, ...shape })`.
+   * replaces it in its place, as in `z.object({ ...schema.shape, ...shape })`, and is read from the same key.
    */
   extend<E extends Record<string, Schema<unknown>>>(shape: E): ObjectSchema<ExtendShape<S, E>> {
-    return new ObjectSchema({ ...this.#shape, ...shape } as ExtendShape<S, E>, this.#strict);
+    return this.#derive({ ...this.#shape, ...shape } as ExtendShape<S, E>);
+  }
+
+  /**
+   * The same object with each member named in `inputKeys` read from the key given for it, which is also where its
+   * errors are reported. The parsed value keeps the members' names. A member renamed before keeps its key unless
+   * renamed again.
+   */
+  rename(inputKeys: InputKeys<S>): ObjectSchema<S> {
+    return new ObjectSchema(this.#shape, this.#strict, { ...this.#inputKeys, ...inputKeys });
+  }
+
+  /** An object of `shape`, strict if this one is, whose members are read from the keys they are read from here. */
+  #derive<T extends Record<string, Schema<unknown>>>(shape: T): ObjectSchema<T> {
+    const inputKeys: Record<string, string> = {};
+    for (const [key, inputKey] of Object.entries<string | undefined>(this.#inputKeys)) {
+      if (inputKey !== undefined && key in shape) {
+        inputKeys[key] = inputKey;
+      }
+    }
+    return new ObjectSchema(shape, this.#strict, inputKeys);
   }
 }
 
@@ -454,11 +502,19 @@ function createDiscriminatedUnionSchema<
   B extends string,
   S extends (Record<B, Schema<unknown>> & Record<string, Schema<unknown>>)[],
 >(discriminator: B, schemas: { [K in keyof S]: ObjectSchema<S[K]> }): Schema<InferShape<S[number]>> {
+  // Every variant reads the discriminator from one key, which is where a discriminator that matches none is reported.
+  const inputKeys = [...new Set(schemas.map((schema) => schema[inputKeyOf](discriminator)))];
+  const [discriminatorKey = discriminator] = inputKeys;
+  if (inputKeys.length > 1) {
+    throw new Error(
+      `The variants read the discriminator ${discriminator} from different keys: ${inputKeys.join(', ')}.`,
+    );
+  }
   return new Schema<InferShape<S[number]>>((value, context) => {
     if (!isPlainObject(value)) {
       return { success: false, mismatch: true };
     }
-    const discriminatorValue = value[discriminator];
+    const discriminatorValue = value[discriminatorKey];
     const discriminatedSchemas = schemas.filter((schema) => {
       return schema.shape[discriminator][internalParse](discriminatorValue).success;
     });
@@ -466,7 +522,7 @@ function createDiscriminatedUnionSchema<
     if (discriminatedSchema === undefined || ambiguousSchemas.length > 0) {
       const qualifier = discriminatedSchema === undefined ? 'Invalid' : 'Ambiguous';
       reportError(
-        context === undefined ? undefined : { path: [...context.path, discriminator], errors: context.errors },
+        context === undefined ? undefined : { path: [...context.path, discriminatorKey], errors: context.errors },
         `${qualifier} discriminator value ${inspectValue(discriminatorValue)}`,
       );
       return { success: false };
