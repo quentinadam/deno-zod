@@ -77,8 +77,42 @@ RecordSchema.omit(['createdAt']).rename({ providerCreatedAt: 'createdAt' }); // 
 
 Two members can still swap their keys.
 
-A discriminated union reads the discriminator from the key its variants read it from, and reports an invalid one there.
-Its variants must all read it from the same key.
+`z.discriminatedUnion(discriminator, variants)` parses an object that is one of several object schemas, told apart by
+the member `discriminator`. Its type is the union of the variants' objects, each with its own discriminator type, so
+checking the discriminator narrows the parsed value. Variants that share members extend one base, and a variant may
+stand for several discriminator values, as `fee` and `interest` do here:
+
+```ts
+const AdjustmentBaseSchema = z.object({ id: z.string(), amount: z.number(), createdAt: z.date() });
+
+const AdjustmentSchema = z.discriminatedUnion('type', [
+  AdjustmentBaseSchema.extend({ type: z.literal(['fee', 'interest'] as const) }),
+  AdjustmentBaseSchema.extend({ type: z.literal('deposit-fee'), providerDepositId: z.string() }),
+]);
+// | { id: string; amount: number; createdAt: Date; type: 'fee' | 'interest' }
+// | { id: string; amount: number; createdAt: Date; type: 'deposit-fee'; providerDepositId: string }
+```
+
+A missing discriminator, or one that no variant accepts, is reported at the discriminator's key:
+
+```ts
+AdjustmentSchema.parse({ id: '1' });
+// ParseError: Expected literal "fee" | literal "interest" | literal "deposit-fee", got nothing at type
+
+AdjustmentSchema.parse({ id: '1', type: 'refund' });
+// ParseError: Invalid discriminator value string "refund" at type
+```
+
+`omit`, `pick`, `extend` and `rename` apply to every variant that has the members named. The discriminator stays in
+every variant: `omit` and `extend` cannot name it, and `pick` keeps it without being asked to. Renaming it reads it from
+another key in every variant.
+
+```ts
+AdjustmentSchema.omit(['createdAt']).rename({ providerDepositId: 'depositId' });
+```
+
+The variants of a discriminated union must all read the discriminator from the same key, or the union throws as it is
+built.
 
 `optional`, `transform`, `refine`, and `describe` retain the schema they wrap in `inner`. Following `inner` identifies
 the input schema even when the outer schema produces a different type:

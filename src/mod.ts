@@ -428,6 +428,119 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Sch
   }
 }
 
+/** Every member name of any of the shapes in the union `V`. */
+type KeyOfVariants<V> = V extends unknown ? keyof V : never;
+
+/** An object schema the union holds as a variant, whatever its shape. */
+type Variant = ObjectSchema<Record<string, Schema<unknown>>>;
+
+/** Each of the shapes in the union `V` without the members named `K`. */
+type OmitVariants<V extends Record<string, Schema<unknown>>, K> = V extends unknown ? OmitShape<V, Extract<K, keyof V>>
+  : never;
+
+/** Each of the shapes in the union `V` with only the members named `K`. */
+type PickVariants<V extends Record<string, Schema<unknown>>, K> = V extends unknown ? PickShape<V, Extract<K, keyof V>>
+  : never;
+
+/** Each of the shapes in the union `V` with the members of `E` added. */
+type ExtendVariants<V extends Record<string, Schema<unknown>>, E extends Record<string, Schema<unknown>>> = V extends
+  unknown ? ExtendShape<V, E> : never;
+
+/**
+ * An object that is one of several variants, told apart by the member `discriminator`. `V` is the union of the
+ * variants' shapes, so the parsed value is the union of the variants' objects. `omit`, `pick`, `extend` and `rename`
+ * derive each variant as an object schema does, and leave the discriminator in every one.
+ */
+export class DiscriminatedUnionSchema<D extends string, V extends Record<string, Schema<unknown>>>
+  extends Schema<InferShape<V>> {
+  readonly #discriminator: D;
+  readonly #variants: readonly Variant[];
+
+  /** Throws if the variants read the discriminator from different keys, which leaves no one key to report it at. */
+  constructor(discriminator: D, variants: readonly ObjectSchema<V & Record<D, Schema<unknown>>>[]) {
+    const inputKeys = [...new Set(variants.map((variant) => variant[inputKeyOf](discriminator)))];
+    const [discriminatorKey = discriminator] = inputKeys;
+    if (inputKeys.length > 1) {
+      throw new Error(
+        `The variants read the discriminator ${discriminator} from different keys: ${inputKeys.join(', ')}.`,
+      );
+    }
+    const discriminatorDescription = () => {
+      return [...new Set(variants.map((variant) => variant.shape[discriminator].description))].join(' | ');
+    };
+    super((value, context) => {
+      if (!isPlainObject(value)) {
+        return { success: false, mismatch: true };
+      }
+      const discriminatorContext = context === undefined
+        ? undefined
+        : { path: [...context.path, discriminatorKey], errors: context.errors };
+      const discriminatorValue = value[discriminatorKey];
+      const discriminatedVariants = variants.filter((variant) => {
+        return variant.shape[discriminator][internalParse](discriminatorValue).success;
+      });
+      const [discriminatedVariant, ...ambiguousVariants] = discriminatedVariants;
+      // A variant may accept an absent discriminator, so its absence is reported only where none does.
+      if (discriminatedVariant === undefined && !(discriminatorKey in value)) {
+        reportError(discriminatorContext, `Expected ${discriminatorDescription()}, got nothing`);
+        return { success: false };
+      }
+      if (discriminatedVariant === undefined || ambiguousVariants.length > 0) {
+        const qualifier = discriminatedVariant === undefined ? 'Invalid' : 'Ambiguous';
+        reportError(discriminatorContext, `${qualifier} discriminator value ${inspectValue(discriminatorValue)}`);
+        return { success: false };
+      }
+      return discriminatedVariant[internalParse](value, context);
+    }, 'object');
+    this.#discriminator = discriminator;
+    this.#variants = variants as readonly Variant[];
+  }
+
+  /** The same union with the members named left out of every variant that has them. */
+  omit<K extends Exclude<KeyOfVariants<V>, D>>(
+    keys: readonly K[],
+  ): DiscriminatedUnionSchema<D, OmitVariants<V, K>> {
+    return this.#derive<OmitVariants<V, K>>((variant) => variant.omit(keys as readonly string[]));
+  }
+
+  /** The same union with only the members named, and the discriminator, kept in every variant. */
+  pick<K extends KeyOfVariants<V>>(
+    keys: readonly K[],
+  ): DiscriminatedUnionSchema<D, PickVariants<V, K | D>> {
+    return this.#derive<PickVariants<V, K | D>>((variant) => {
+      return variant.pick([this.#discriminator, ...keys as readonly string[]]);
+    });
+  }
+
+  /** The same union with the members of `shape` added to every variant, which cannot replace the discriminator. */
+  extend<E extends Record<string, Schema<unknown>> & { readonly [K in D]?: never }>(
+    shape: E,
+  ): DiscriminatedUnionSchema<D, ExtendVariants<V, E>> {
+    if (this.#discriminator in shape) {
+      throw new Error(`The discriminator ${this.#discriminator} cannot be replaced by extend.`);
+    }
+    return this.#derive<ExtendVariants<V, E>>((variant) => variant.extend(shape));
+  }
+
+  /** The same union with each member named read from the key given for it, in every variant that has it. */
+  rename(inputKeys: { readonly [K in KeyOfVariants<V>]?: string }): DiscriminatedUnionSchema<D, V> {
+    return this.#derive<V>((variant) => {
+      const entries = Object.entries<string | undefined>(inputKeys).filter(([key]) => key in variant.shape);
+      return variant.rename(Object.fromEntries(entries));
+    });
+  }
+
+  /** A union of what `derive` makes of each variant, whose shapes the caller names `W`, as only types can. */
+  #derive<W extends Record<string, Schema<unknown>>>(
+    derive: (variant: Variant) => Variant,
+  ): DiscriminatedUnionSchema<D, W> {
+    return new DiscriminatedUnionSchema(
+      this.#discriminator,
+      this.#variants.map((variant) => derive(variant)),
+    ) as DiscriminatedUnionSchema<D, W>;
+  }
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -501,34 +614,8 @@ function createDateSchema(): Schema<Date> {
 function createDiscriminatedUnionSchema<
   B extends string,
   S extends (Record<B, Schema<unknown>> & Record<string, Schema<unknown>>)[],
->(discriminator: B, schemas: { [K in keyof S]: ObjectSchema<S[K]> }): Schema<InferShape<S[number]>> {
-  // Every variant reads the discriminator from one key, which is where a discriminator that matches none is reported.
-  const inputKeys = [...new Set(schemas.map((schema) => schema[inputKeyOf](discriminator)))];
-  const [discriminatorKey = discriminator] = inputKeys;
-  if (inputKeys.length > 1) {
-    throw new Error(
-      `The variants read the discriminator ${discriminator} from different keys: ${inputKeys.join(', ')}.`,
-    );
-  }
-  return new Schema<InferShape<S[number]>>((value, context) => {
-    if (!isPlainObject(value)) {
-      return { success: false, mismatch: true };
-    }
-    const discriminatorValue = value[discriminatorKey];
-    const discriminatedSchemas = schemas.filter((schema) => {
-      return schema.shape[discriminator][internalParse](discriminatorValue).success;
-    });
-    const [discriminatedSchema, ...ambiguousSchemas] = discriminatedSchemas;
-    if (discriminatedSchema === undefined || ambiguousSchemas.length > 0) {
-      const qualifier = discriminatedSchema === undefined ? 'Invalid' : 'Ambiguous';
-      reportError(
-        context === undefined ? undefined : { path: [...context.path, discriminatorKey], errors: context.errors },
-        `${qualifier} discriminator value ${inspectValue(discriminatorValue)}`,
-      );
-      return { success: false };
-    }
-    return discriminatedSchema[internalParse](value, context);
-  }, 'object');
+>(discriminator: B, schemas: { [K in keyof S]: ObjectSchema<S[K]> }): DiscriminatedUnionSchema<B, S[number]> {
+  return new DiscriminatedUnionSchema<B, S[number]>(discriminator, schemas);
 }
 
 // deno-lint-ignore no-explicit-any
