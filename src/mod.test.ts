@@ -1425,3 +1425,74 @@ Deno.test('Infer names the type a schema parses a value into', () => {
   const user: z.Infer<typeof UserSchema> = UserSchema.parse({ name: 'John' });
   assert(user.name === 'John');
 });
+
+// Test deriving object schemas from one another
+Deno.test('omit drops the members named', () => {
+  const UserSchema = z.object({ id: z.string(), name: z.string(), createdAt: z.date() });
+  const schema = UserSchema.omit(['id', 'createdAt']);
+  assertType<Equal<typeof schema, z.ObjectSchema<{ name: z.Schema<string> }>>>();
+  assertType<Equal<z.Infer<typeof schema>, { name: string }>>();
+
+  const parsed = schema.parse({ name: 'John', createdAt: 'not a date' });
+  assert(Object.keys(parsed).join() === 'name');
+  assert(Object.keys(schema.shape).join() === 'name');
+  // The schema omitted from is left as it was.
+  assert(Object.keys(UserSchema.shape).join() === 'id,name,createdAt');
+});
+
+Deno.test('pick keeps only the members named, in the order of the shape', () => {
+  const UserSchema = z.object({ id: z.string(), name: z.string(), email: z.string().optional() });
+  const schema = UserSchema.pick(['email', 'id']);
+  assertType<Equal<z.Infer<typeof schema>, { id: string; email?: string }>>();
+
+  assert(Object.keys(schema.shape).join() === 'id,email');
+  const parsed = schema.parse({ id: '1', name: 'ignored' });
+  assert(Object.keys(parsed).join() === 'id');
+  assertThrows(() => schema.parse({ name: 'John' }), 'Expected string, got nothing at id');
+});
+
+Deno.test('extend adds members and replaces those of the same name in place', () => {
+  const BaseSchema = z.object({ id: z.string(), type: z.string(), amount: z.number() });
+  const schema = BaseSchema.extend({ type: z.literal('fee'), feeId: z.string() });
+  assertType<Equal<z.Infer<typeof schema>, { id: string; type: 'fee'; amount: number; feeId: string }>>();
+  const spread = z.object({ ...BaseSchema.shape, type: z.literal('fee'), feeId: z.string() });
+  assertType<Equal<z.Infer<typeof schema>, z.Infer<typeof spread>>>();
+
+  assert(Object.keys(schema.shape).join() === 'id,type,amount,feeId');
+  const parsed = schema.parse({ id: '1', type: 'fee', amount: 2, feeId: '3' });
+  assert(parsed.type === 'fee' && parsed.feeId === '3');
+  assertThrows(() => schema.parse({ id: '1', type: 'other', amount: 2, feeId: '3' }), 'Expected literal "fee"');
+});
+
+Deno.test('omit, pick and extend keep an object strict or not', () => {
+  const StrictSchema = z.strictObject({ id: z.string(), name: z.string() });
+  assertThrows(() => StrictSchema.omit(['id']).parse({ id: '1', name: 'John' }), 'Unrecognized keys: id');
+  assertThrows(() => StrictSchema.pick(['name']).parse({ id: '1', name: 'John' }), 'Unrecognized keys: id');
+  assertThrows(
+    () => StrictSchema.extend({ age: z.number() }).parse({ id: '1', name: 'John', age: 1, x: 0 }),
+    'Unrecognized keys: x',
+  );
+  assert(StrictSchema.extend({ age: z.number() }).parse({ id: '1', name: 'John', age: 1 }).age === 1);
+
+  const LooseSchema = z.object({ id: z.string(), name: z.string() });
+  assert(LooseSchema.omit(['id']).parse({ id: '1', name: 'John' }).name === 'John');
+  assert(LooseSchema.extend({ age: z.number() }).parse({ id: '1', name: 'John', age: 1, x: 0 }).age === 1);
+});
+
+Deno.test('omit, pick and extend compose', () => {
+  const schema = z.object({ a: z.string(), b: z.number(), c: z.boolean() }).omit(['a']).extend({ d: z.null() }).pick([
+    'b',
+    'd',
+  ]);
+  assertType<Equal<z.Infer<typeof schema>, { b: number; d: null }>>();
+  const parsed = schema.parse({ a: 'x', b: 1, c: true, d: null });
+  assert(Object.keys(parsed).join() === 'b,d');
+});
+
+Deno.test('omit and pick accept only the names of members', () => {
+  const schema = z.object({ id: z.string() });
+  // @ts-expect-error: the shape has no member `name`.
+  schema.omit(['name']);
+  // @ts-expect-error: the shape has no member `name`.
+  schema.pick(['name']);
+});

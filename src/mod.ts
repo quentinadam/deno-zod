@@ -300,8 +300,20 @@ type InferShape<S extends Record<string, Schema<unknown>>> = S extends unknown ?
 /** One object type rather than an intersection, so that an inferred type reads, and compares, as it would be written. */
 type Flatten<T> = { [K in keyof T]: T[K] };
 
+/** A shape without the members named `K`. */
+type OmitShape<S extends Record<string, Schema<unknown>>, K extends keyof S> = { [P in Exclude<keyof S, K>]: S[P] };
+
+/** A shape of only the members named `K`. */
+type PickShape<S extends Record<string, Schema<unknown>>, K extends keyof S> = { [P in K]: S[P] };
+
+/** A shape with the members of `E` added, each replacing a member of `S` of the same name, as an object spread does. */
+type ExtendShape<S extends Record<string, Schema<unknown>>, E extends Record<string, Schema<unknown>>> = {
+  [P in keyof S | keyof E]: P extends keyof E ? E[P] : P extends keyof S ? S[P] : never;
+};
+
 export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Schema<InferShape<S>> {
   readonly #shape: S;
+  readonly #strict: boolean;
 
   get shape(): S {
     return this.#shape;
@@ -342,6 +354,29 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Sch
       return { success: false };
     }, 'object');
     this.#shape = shape;
+    this.#strict = strict;
+  }
+
+  /** The same object without the members named, strict if this one is. */
+  omit<K extends keyof S>(keys: readonly K[]): ObjectSchema<OmitShape<S, K>> {
+    const omittedKeys = new Set<PropertyKey>(keys);
+    const entries = Object.entries(this.#shape).filter(([key]) => !omittedKeys.has(key));
+    return new ObjectSchema(Object.fromEntries(entries) as OmitShape<S, K>, this.#strict);
+  }
+
+  /** The same object with only the members named, strict if this one is. */
+  pick<K extends keyof S>(keys: readonly K[]): ObjectSchema<PickShape<S, K>> {
+    const pickedKeys = new Set<PropertyKey>(keys);
+    const entries = Object.entries(this.#shape).filter(([key]) => pickedKeys.has(key));
+    return new ObjectSchema(Object.fromEntries(entries) as PickShape<S, K>, this.#strict);
+  }
+
+  /**
+   * The same object with the members of `shape` added, strict if this one is. A member named like one of this object's
+   * replaces it in its place, as in `z.object({ ...schema.shape, ...shape })`.
+   */
+  extend<E extends Record<string, Schema<unknown>>>(shape: E): ObjectSchema<ExtendShape<S, E>> {
+    return new ObjectSchema({ ...this.#shape, ...shape } as ExtendShape<S, E>, this.#strict);
   }
 }
 

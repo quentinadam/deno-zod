@@ -31,6 +31,18 @@ const tags = z.array(z.string());
 tags.element.parse('one');
 ```
 
+An `ObjectSchema` derives other object schemas from its shape. `omit` leaves members out, `pick` keeps only those it
+names, and `extend` adds members, each replacing a member of the same name in its place, as an object spread does. Each
+returns a new schema, strict if the one it derives from is, and leaves that one as it was.
+
+```ts
+const TransferSchema = z.object({ id: z.string(), amount: z.number(), createdAt: z.date() });
+
+TransferSchema.omit(['id', 'createdAt']); // { amount: number }
+TransferSchema.pick(['id']); // { id: string }
+TransferSchema.extend({ fee: z.number() }); // { id: string; amount: number; createdAt: Date; fee: number }
+```
+
 `optional`, `transform`, `refine`, and `describe` retain the schema they wrap in `inner`. Following `inner` identifies
 the input schema even when the outer schema produces a different type:
 
