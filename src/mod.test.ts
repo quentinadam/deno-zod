@@ -1496,3 +1496,136 @@ Deno.test('omit and pick accept only the names of members', () => {
   // @ts-expect-error: the shape has no member `name`.
   schema.pick(['name']);
 });
+
+// Test reading members from other keys
+Deno.test('rename reads members from other keys and keeps their names', () => {
+  const BeneficiarySchema = z.object({
+    id: z.string(),
+    providerAccountHolderId: z.string(),
+    providerCreatedAt: z.string(),
+    providerUpdatedAt: z.string().optional(),
+  });
+  const schema = BeneficiarySchema.rename({
+    providerAccountHolderId: 'holderId',
+    providerCreatedAt: 'createdAt',
+    providerUpdatedAt: 'updatedAt',
+  });
+  assertType<Equal<typeof schema, typeof BeneficiarySchema>>();
+
+  const parsed = schema.parse({ id: '1', holderId: '2', createdAt: '2026-01-01', updatedAt: '2026-01-02' });
+  assert(Object.keys(parsed).join() === 'id,providerAccountHolderId,providerCreatedAt,providerUpdatedAt');
+  assert(parsed.providerAccountHolderId === '2' && parsed.providerUpdatedAt === '2026-01-02');
+  assert(!('providerUpdatedAt' in schema.parse({ id: '1', holderId: '2', createdAt: '2026-01-01' })));
+  // The members' own names are no longer read.
+  assertThrows(() => schema.parse({ id: '1', providerAccountHolderId: '2', createdAt: '2026-01-01' }));
+  // The schema renamed from is left as it was.
+  assert(BeneficiarySchema.parse({ id: '1', providerAccountHolderId: '2', providerCreatedAt: 'x' }).id === '1');
+});
+
+Deno.test('rename reports errors at the keys read', () => {
+  const schema = z.object({ providerAccountHolderId: z.string(), providerCreatedAt: z.string() }).rename({
+    providerAccountHolderId: 'holderId',
+    providerCreatedAt: 'created-at',
+  });
+  const result = schema.safeParse({ holderId: 1 });
+  assert(result.success === false);
+  assert(result.errors.map(({ path }) => path.join('/')).join() === 'holderId,created-at');
+  assert(
+    result.message ===
+      'Validation failed:\n- Expected string, got number 1 at holderId\n- Expected string, got nothing at ["created-at"]',
+  );
+});
+
+Deno.test('rename accepts only the names of members', () => {
+  const schema = z.object({ id: z.string() });
+  // @ts-expect-error: the shape has no member `name`.
+  schema.rename({ name: 'fullName' });
+});
+
+Deno.test('a strict renamed object recognizes the keys read and no others', () => {
+  const schema = z.strictObject({ providerCreatedAt: z.string() }).rename({ providerCreatedAt: 'createdAt' });
+  assert(schema.parse({ createdAt: 'x' }).providerCreatedAt === 'x');
+  assertThrows(() => schema.parse({ createdAt: 'x', providerCreatedAt: 'x' }), 'Unrecognized keys: providerCreatedAt');
+});
+
+Deno.test('rename again replaces the key a member is read from', () => {
+  const schema = z.object({ a: z.string(), b: z.string() }).rename({ a: 'x', b: 'y' }).rename({ a: 'z' });
+  const parsed = schema.parse({ z: '1', y: '2' });
+  assert(parsed.a === '1' && parsed.b === '2');
+  // A member renamed to its own name is read from it again.
+  assert(schema.rename({ a: 'a' }).parse({ a: '1', y: '2' }).a === '1');
+});
+
+Deno.test('renames carry through omit, pick and extend', () => {
+  const schema = z.strictObject({ id: z.string(), providerCreatedAt: z.string(), providerUpdatedAt: z.string() })
+    .rename({ providerCreatedAt: 'createdAt', providerUpdatedAt: 'updatedAt' });
+
+  const omitted = schema.omit(['providerUpdatedAt']);
+  assert(omitted.parse({ id: '1', createdAt: 'x' }).providerCreatedAt === 'x');
+  assertThrows(() => omitted.parse({ id: '1', createdAt: 'x', updatedAt: 'y' }), 'Unrecognized keys: updatedAt');
+
+  assert(schema.pick(['providerCreatedAt']).parse({ createdAt: 'x' }).providerCreatedAt === 'x');
+
+  const extended = schema.extend({
+    providerCreatedAt: z.string().transform((value) => value.length),
+    note: z.string(),
+  });
+  const parsed = extended.parse({ id: '1', createdAt: 'xyz', updatedAt: 'y', note: 'n' });
+  assert(parsed.providerCreatedAt === 3 && parsed.note === 'n');
+
+  const renamedAfter = schema.omit(['id']).extend({ total: z.number() }).rename({ total: 'sum' });
+  assertType<
+    Equal<z.Infer<typeof renamedAfter>, { providerCreatedAt: string; providerUpdatedAt: string; total: number }>
+  >();
+  assert(renamedAfter.parse({ createdAt: 'x', updatedAt: 'y', sum: 1 }).total === 1);
+});
+
+Deno.test('two members cannot be read from the same key', () => {
+  const schema = z.object({ createdAt: z.string(), providerCreatedAt: z.string() });
+  assertThrows(
+    () => schema.rename({ providerCreatedAt: 'createdAt' }),
+    'The members createdAt and providerCreatedAt are both read from the key createdAt.',
+  );
+  assertThrows(() => schema.rename({ createdAt: 'x', providerCreatedAt: 'x' }), 'both read from the key x');
+  // Leaving the member out first frees its key.
+  assert(
+    schema.omit(['createdAt']).rename({ providerCreatedAt: 'createdAt' }).parse({ createdAt: 'x' })
+      .providerCreatedAt === 'x',
+  );
+  // Swapping two members' keys reads each from the other's.
+  const swapped = schema.rename({ createdAt: 'providerCreatedAt', providerCreatedAt: 'createdAt' }).parse({
+    createdAt: 'a',
+    providerCreatedAt: 'b',
+  });
+  assert(swapped.createdAt === 'b' && swapped.providerCreatedAt === 'a');
+  // A member added under the key another member is read from collides with it too.
+  const renamed = z.object({ providerCreatedAt: z.string() }).rename({ providerCreatedAt: 'createdAt' });
+  assertThrows(() => renamed.extend({ createdAt: z.string() }), 'both read from the key createdAt');
+});
+
+Deno.test('discriminated union reads a renamed discriminator', () => {
+  const unionSchema = z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('circle'), radius: z.number() }).rename({ kind: 'type' }),
+    z.object({ kind: z.literal('square'), size: z.number() }).rename({ kind: 'type' }),
+  ]);
+  const parsed = unionSchema.parse({ type: 'square', size: 2 });
+  assert(parsed.kind === 'square' && parsed.size === 2);
+
+  const result = unionSchema.safeParse({ type: 'triangle' });
+  assert(result.success === false);
+  assert(result.message === 'Invalid discriminator value string "triangle" at type');
+
+  assertThrows(
+    () =>
+      z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('circle') }).rename({ kind: 'type' }),
+        z.object({ kind: z.literal('square') }),
+      ]),
+    'The variants read the discriminator kind from different keys: type, kind.',
+  );
+});
+
+Deno.test('strict object reports a key named like an Object.prototype property', () => {
+  const schema = z.strictObject({ name: z.string() });
+  assertThrows(() => schema.parse({ name: 'John', constructor: 1 }), 'Unrecognized keys: constructor');
+});

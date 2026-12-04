@@ -43,6 +43,37 @@ TransferSchema.pick(['id']); // { id: string }
 TransferSchema.extend({ fee: z.number() }); // { id: string; amount: number; createdAt: Date; fee: number }
 ```
 
+`rename` reads members from other keys of the value, for a value whose keys are not the names the parsed object should
+have. The parsed object keeps the members' names, and errors are reported at the keys read.
+
+```ts
+const BeneficiarySchema = z.object({ providerAccountHolderId: z.string(), providerCreatedAt: z.string() }).rename({
+  providerAccountHolderId: 'holderId',
+  providerCreatedAt: 'createdAt',
+});
+
+BeneficiarySchema.parse({ holderId: '1', createdAt: '2026-01-01' });
+// { providerAccountHolderId: '1', providerCreatedAt: '2026-01-01' }
+
+BeneficiarySchema.parse({ holderId: 1, createdAt: '2026-01-01' });
+// ParseError: Expected string, got number 1 at holderId
+```
+
+A strict object recognizes the keys it reads, so a renamed member's own name is an unrecognized key. `omit`, `pick` and
+`extend` keep the keys members are read from, and a member that `extend` replaces is read from the key of the one it
+replaces. Renaming a member again replaces its key.
+
+Two members cannot be read from the same key: `rename` or `extend` throws when it would build such a schema. To read a
+member from the key another member is read from, leave that other member out first. Two members can still swap their
+keys.
+
+```ts
+schema.omit(['createdAt']).rename({ providerCreatedAt: 'createdAt' });
+```
+
+A discriminated union reads the discriminator from the key its variants read it from, and reports an invalid one there.
+Its variants must all read it from the same key.
+
 `optional`, `transform`, `refine`, and `describe` retain the schema they wrap in `inner`. Following `inner` identifies
 the input schema even when the outer schema produces a different type:
 
