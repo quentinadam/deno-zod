@@ -286,7 +286,8 @@ export class OptionalSchema<T, S extends Schema<T> = Schema<T>> extends WrappedS
   }
 }
 
-type Infer<S> = S extends Schema<infer T> ? T : never;
+/** The type a schema parses a value into, as in `type User = z.Infer<typeof UserSchema>`. */
+export type Infer<S extends Schema<unknown>> = S extends Schema<infer T> ? T : never;
 
 /** Members that accept an absent value become optional keys, and a parsed object leaves them out rather than
  * holding an undefined. */

@@ -16,6 +16,14 @@ const schema: z.Schema<{ age: number; name: string }> = z.object({ age: z.number
 const parsed: { age: number; name: string } = schema.parse(data);
 ```
 
+`z.Infer` names the type a schema parses a value into, for a schema whose type is not written out:
+
+```ts
+const UserSchema = z.object({ name: z.string(), tags: z.array(z.string()).optional() });
+
+type User = z.Infer<typeof UserSchema>; // { name: string; tags?: string[] }
+```
+
 `z.array(element)` returns an `ArraySchema` whose `element` is the schema used to parse each item:
 
 ```ts

@@ -1412,3 +1412,16 @@ Deno.test('object schemas infer one object type', () => {
     Equal<ReturnType<typeof unionSchema.parse>, { kind: 'circle'; radius: number } | { kind: 'square'; size: number }>
   >();
 });
+
+Deno.test('Infer names the type a schema parses a value into', () => {
+  const UserSchema = z.object({ name: z.string(), tags: z.array(z.string()).optional() });
+  assertType<Equal<z.Infer<typeof UserSchema>, { name: string; tags?: string[] }>>();
+  assertType<Equal<z.Infer<typeof UserSchema>, ReturnType<typeof UserSchema.parse>>>();
+
+  const DateSchema = z.string().transform((value) => new Date(value));
+  assertType<Equal<z.Infer<typeof DateSchema>, Date>>();
+  assertType<Equal<z.Infer<ReturnType<typeof z.nullish<number>>>, number | null | undefined>>();
+
+  const user: z.Infer<typeof UserSchema> = UserSchema.parse({ name: 'John' });
+  assert(user.name === 'John');
+});
