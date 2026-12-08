@@ -9,6 +9,7 @@
     "url": "git+https://github.com/quentinadam/deno-zod.git"
   },
   "exports": "./src/mod.ts",
+  "sideEffects": false,
   "fmt": {
     "singleQuote": true,
     "lineWidth": 120
